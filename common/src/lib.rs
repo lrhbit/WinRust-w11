@@ -122,10 +122,6 @@ impl Lang {
 static LANG: AtomicU8 = AtomicU8::new(u8::MAX); // MAX = not read yet, else a `Lang`
 static LANG_AT: AtomicU64 = AtomicU64::new(0); // when lang.txt was last read, ms since 1970
 
-fn file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("lang.txt"))
-}
-
 /// The current language at run time. In code that has unit tests use `lang!()` instead: it is always Russian under `cargo test`.
 pub fn lang() -> Lang {
     if now_ms().saturating_sub(LANG_AT.load(Relaxed)) > 1000 {
@@ -139,7 +135,7 @@ pub fn lang() -> Lang {
         4 => Lang::Zh,
         5 => Lang::Cs,
         _ => {
-            let l = file().and_then(|f| std::fs::read_to_string(f).ok()).map_or_else(system_lang, |s| Lang::parse(&s));
+            let l = style::read_setting("lang.txt").map_or_else(system_lang, |s| Lang::parse(&s));
             LANG.store(l as u8, Relaxed);
             LANG_AT.store(now_ms(), Relaxed);
             l
@@ -186,18 +182,12 @@ pub fn reload_lang() {
 }
 
 /// Switches this process, writes the choice and tells every WinRust window to repaint in it.
-/// False: the file could not be written (an unelevated installer, a user without rights on %ProgramData%), so the
-/// other programs keep their language; the caller can say so instead of promising a restart that changes nothing.
+/// False: neither %ProgramData%\WinRust (needs rights the bar has not) nor %LOCALAPPDATA%\WinRust would take the file,
+/// so the others keep their language; the caller can say so instead of promising a restart that changes nothing.
 pub fn set_lang(l: Lang) -> bool {
     LANG.store(l as u8, Relaxed);
     LANG_AT.store(now_ms(), Relaxed);
-    let ok = match file() {
-        Some(f) => {
-            let _ = std::fs::create_dir_all(f.parent().unwrap());
-            std::fs::write(&f, l.code()).is_ok()
-        }
-        None => false,
-    };
+    let ok = style::write_setting("lang.txt", l.code());
     if ok {
         unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(windows_sys::Win32::UI::WindowsAndMessaging::HWND_BROADCAST, style::msg(), 0, 0) };
     }
