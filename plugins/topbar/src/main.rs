@@ -2249,21 +2249,23 @@ fn layout(w: i32) -> Layout {
         }
         return Layout { lead, gear_x, start_x, x0, bw, gap, power, apps, sys, wid, clock, btn_x, btn_w };
     }
-    let margin = (w - apps.0) + sc(8); // keep the button group centered and clear of both sides
-    let total_n = btns_len + lead; // + the search and Task View slots
-    let bw = (((w - 2 * margin + gap) / total_n.max(1)) - gap).clamp(sc(16), sc(44 + [-6, 0, 8][sz_idx]));
-    let group_n = total_n - i32::from(sl);
+    // A Win 11 taskbar button has one fixed width: the icon plus the same air on both sides. Deriving it from "whatever is
+    // left" made the whole row breathe with the tray, the clock and the widgets, so one digit more in "CPU 100%" shrank
+    // every icon and slid the row sideways (#466, #436, #346, #235). A row that truly does not fit is compressed instead,
+    // and never below 16 px.
+    let total_n = (btns_len + lead).max(1); // + the search and Task View slots
+    let group_n = (total_n - i32::from(sl)).max(1);
+    let pitch = icon_px() + 2 * sc(8);
+    let gear_air = if opt(Opt::NoGear) != 0 { 0 } else { sc(GEAR_X.1 + 6) };
+    let left_min = sc(GEAR_X.0) + if sl { pitch + gap } else { 0 } + gear_air; // clear of the gear (and Start if pinned left)
+    let room = (apps.0 - sc(8) - left_min).max(sc(16)); // from the left end of the row to the tray icons
+    let bw = if group_n * (pitch + gap) - gap <= room { pitch } else { (((room + gap) / group_n) - gap).clamp(sc(16), pitch) };
+    let group_w = group_n * (bw + gap) - gap;
     // ...but never so far right that the windows' buttons run into the tray: then the whole row shifts left
-    let right_limit = w - margin - (group_n * (bw + gap) - gap);
-    let centered = (w - (group_n * (bw + gap) - gap)) / 2;
-    let (start_left_x, gear_x) = if sl {
-        let sx = sc(GEAR_X.0);
-        (sx, sx + bw + gap)
-    } else {
-        (0, sc(GEAR_X.0))
-    };
-    let left_min = gear_x + if opt(Opt::NoGear) != 0 { 0 } else { sc(GEAR_X.1 + 6) };
-    let x0 = if i18n::style::align_left() { 0 } else { centered }.min(right_limit).max(left_min); // clear of the gear (and Start if pinned left)
+    let right_limit = (apps.0 - sc(8) - group_w).max(left_min);
+    let start_left_x = if sl { sc(GEAR_X.0) } else { 0 };
+    let gear_x = if sl { sc(GEAR_X.0) + bw + gap } else { sc(GEAR_X.0) };
+    let x0 = if i18n::style::align_left() { left_min } else { ((w - group_w) / 2).clamp(left_min, right_limit) };
     let start_x = if sl { start_left_x } else { x0 + if opt(Opt::StartFirst) != 0 { 0 } else { lead * (bw + gap) } };
     Layout { lead, gear_x, start_x, x0, bw, gap, power, apps, sys, wid, clock, btn_x: Vec::new(), btn_w: Vec::new() }
 }
@@ -2374,7 +2376,6 @@ unsafe fn glow(dc: HDC, key: i32, on: bool, r: RECT, from: u32, to: u32, rad: i3
 
 thread_local! {
     static PRESS: Cell<(i32, u64)> = const { Cell::new((i32::MIN, 0)) }; // last clicked element and when
-    static SEEN: RefCell<HashMap<isize, u64>> = RefCell::new(HashMap::new()); // when each taskbar button first showed
 }
 
 /// Marks `key` as just clicked / dropped on: its highlight flashes and its icon squeezes for a moment.
@@ -2391,23 +2392,6 @@ unsafe fn press_t(key: i32) -> f32 {
     }
     BUSY.set(true);
     (1.0 - t) * (1.0 - t)
-}
-
-/// 0..1 over 260 ms after a taskbar button first appears: new windows pop in instead of snapping into place.
-unsafe fn appear(key: isize) -> f32 {
-    let now = now_ms();
-    let t0 = SEEN.with_borrow_mut(|m| {
-        if m.len() > 512 {
-            m.clear(); // shortcut: closed windows are never pruned one by one; a clear only replays the pop-in
-        }
-        *m.entry(key).or_insert(now)
-    });
-    let t = now.saturating_sub(t0) as f32 / 260.0;
-    if t >= 1.0 {
-        return 1.0;
-    }
-    BUSY.set(true);
-    ease(t)
 }
 
 /// How far the bar sits below its place: it rises in at start and drops out of the way (and back) when a fullscreen
@@ -2883,8 +2867,9 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
                 None => b.icon,
             };
             let ic = if ic.is_null() { b.wins.first().map_or(ic, |&w| icon_of(w)) } else { ic }; // a pin whose icon failed to load (#91)
-            let key = b.pin.map(|p| -(p as isize) - 1).or_else(|| b.wins.first().map(|&w| w as isize)).unwrap_or(0);
-            let isz = (icon_px().min(l.bw - sc(6)) as f32 * (1.0 - 0.18 * tp) * (0.55 + 0.45 * appear(key))) as i32;
+            // no pop-in: an icon is always drawn at the size it was loaded at (the 260 ms zoom read as "the icons
+            // changed size when the app opened")
+            let isz = (icon_px().min(l.bw - sc(6)) as f32 * (1.0 - 0.10 * tp)) as i32;
             if !ic.is_null() {
                 DrawIconEx(dc, cx - isz / 2, mid - isz / 2, ic, isz, isz, 0, null_mut(), DI_NORMAL);
             }
@@ -3103,9 +3088,8 @@ unsafe fn paint(hwnd: HWND) {
                 None => b.icon,
             };
             let ic = if ic.is_null() { b.wins.first().map_or(ic, |&w| icon_of(w)) } else { ic }; // a pin whose icon failed to load (#91)
-            let key = b.pin.map(|p| -(p as isize) - 1).or_else(|| b.wins.first().map(|&w| w as isize)).unwrap_or(0);
             if labeled {
-                let isz = (icon_px().min(sc(20)).min((bot - top - sc(8)).max(sc(12))) as f32 * (1.0 - 0.18 * tp) * (0.55 + 0.45 * appear(key))) as i32;
+                let isz = (icon_px().min(sc(20)).min((bot - top - sc(8)).max(sc(12))) as f32 * (1.0 - 0.10 * tp)) as i32;
                 let ix = x + sc(8);
                 if !ic.is_null() {
                     DrawIconEx(dc, ix, mid - isz / 2 - sc(1) - (sc(1) as f32 * th) as i32, ic, isz, isz, 0, null_mut(), DI_NORMAL);
@@ -3118,8 +3102,8 @@ unsafe fn paint(hwnd: HWND) {
                 let col = if act || att { pal().accent } else if min { mix(pal().dim, pal().bg, 0.45) } else { pal().dim };
                 fill(dc, RECT { left: x + (bw - pw) / 2, top: py, right: x + (bw + pw) / 2, bottom: py + sc(3) }, col, sc(3));
             } else {
-                // squeezes on click, grows in when new, lifts a pixel on hover
-                let isz = (icon_px().min(bw - sc(6)) as f32 * (1.0 - 0.18 * tp) * (0.55 + 0.45 * appear(key))) as i32;
+                // squeezes a little on click, lifts a pixel on hover; the size itself never changes
+                let isz = (icon_px().min(bw - sc(6)) as f32 * (1.0 - 0.10 * tp)) as i32;
                 if !ic.is_null() {
                     DrawIconEx(dc, x + (bw - isz) / 2, mid - isz / 2 - sc(2) - (sc(1) as f32 * th) as i32, ic, isz, isz, 0, null_mut(), DI_NORMAL);
                 }
@@ -4223,8 +4207,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if work_area_drifted() && may_fix_drift() { place(hwnd); }
             refresh_status();
             if widgets::poll() {
-                // a mod's widget text changed (a file date check, once a second); this tick may run on another window
-                InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);
+                // a mod's widget text changed (a file date check, once a second); this tick may run on another window.
+                // Only that strip is repainted: a pill keeps its width, so nothing else on the bar has to move (#466)
+                let bar = BAR.load(Relaxed) as HWND;
+                let l = bar_layout(bar);
+                let mut cr: RECT = zeroed();
+                GetClientRect(bar, &mut cr);
+                let strip = RECT { left: (l.wid.0 - sc(4)).max(0), top: 0, right: (l.wid.1 + sc(4)).min(cr.right), bottom: cr.bottom };
+                if strip.right > strip.left {
+                    InvalidateRect(bar, &strip, 0);
+                }
             }
             if TICK.get() % 5 == 0 {
                 refresh_windows(); // safety net for a window event the hook did not report

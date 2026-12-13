@@ -1718,23 +1718,27 @@ mod sh {
 
         init();
         let root = std::env::temp_dir().join(format!("rx-mixed-desktop-{}", std::process::id()));
-        let mut paths = [root.join("user").join("same.txt"), root.join("public").join("same.txt")];
+        let paths = [root.join("user").join("same.txt"), root.join("public").join("same.txt")];
         for path in &paths {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, b"desktop selection fixture").unwrap();
         }
         unsafe {
             let data: IDataObject = selection_ui(HWND::default(), &paths, true).unwrap();
-            let mut selected = hdrop_paths(&data).unwrap();
+            // the CI runner's %TEMP% is reached through its 8.3 name ("C:\Users\RUNNER~1\...") while the shell hands out
+            // the long one ("C:\Users\runneradmin\..."); both name the same file, so compare the canonical spellings
+            let canonical = |p: &std::path::Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            let mut selected: Vec<_> = hdrop_paths(&data).unwrap().iter().map(|p| canonical(p)).collect();
+            let mut wanted: Vec<_> = paths.iter().map(|p| canonical(p)).collect();
             selected.sort();
+            wanted.sort();
             let cm: IContextMenu = selection_ui(HWND::default(), &paths, true).unwrap();
             let menu = CreatePopupMenu().unwrap();
             let loaded = cm.QueryContextMenu(menu, 0, 1, 0x7FFF, CMF_NORMAL);
             let menu_items = GetMenuItemCount(Some(menu));
             DestroyMenu(menu).unwrap();
             fs::remove_dir_all(root).unwrap();
-            paths.sort();
-            assert_eq!(selected, paths);
+            assert_eq!(selected, wanted);
             loaded.ok().unwrap();
             assert!(menu_items > 0);
         }
