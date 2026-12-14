@@ -1718,23 +1718,24 @@ mod sh {
 
         init();
         let root = std::env::temp_dir().join(format!("rx-mixed-desktop-{}", std::process::id()));
-        let mut paths = [root.join("user").join("same.txt"), root.join("public").join("same.txt")];
+        let paths = [root.join("user").join("same.txt"), root.join("public").join("same.txt")];
         for path in &paths {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, b"desktop selection fixture").unwrap();
         }
         unsafe {
             let data: IDataObject = selection_ui(HWND::default(), &paths, true).unwrap();
-            let mut selected = hdrop_paths(&data).unwrap();
-            selected.sort();
+            let selected = hdrop_paths(&data).unwrap();
             let cm: IContextMenu = selection_ui(HWND::default(), &paths, true).unwrap();
             let menu = CreatePopupMenu().unwrap();
             let loaded = cm.QueryContextMenu(menu, 0, 1, 0x7FFF, CMF_NORMAL);
             let menu_items = GetMenuItemCount(Some(menu));
             DestroyMenu(menu).unwrap();
+            // the shell answers with long names, TEMP may be a short one (RUNNER~1 on CI)
+            let real = |v: &[PathBuf]| { let mut v: Vec<PathBuf> = v.iter().map(|p| fs::canonicalize(p).unwrap()).collect(); v.sort(); v };
+            let (got, want) = (real(&selected), real(&paths));
             fs::remove_dir_all(root).unwrap();
-            paths.sort();
-            assert_eq!(selected, paths);
+            assert_eq!(got, want);
             loaded.ok().unwrap();
             assert!(menu_items > 0);
         }
