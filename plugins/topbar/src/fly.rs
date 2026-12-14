@@ -130,7 +130,12 @@ thread_local! {
     static ICONS: RefCell<HashMap<Vec<u16>, HICON>> = RefCell::new(HashMap::new()); // by path: the app list is reloaded and reordered
     static SEL: Cell<usize> = const { Cell::new(0) }; // Start: the row Enter opens (arrow keys move it)
     static OVER: Cell<Option<Act>> = const { Cell::new(None) };
-    static DRAG: Cell<u8> = const { Cell::new(0) }; // 0 none, 1 volume slider, 2 brightness slider
+    static DRAG: Cell<u8> = const { Cell::new(0) };
+// One frame buffer per window size, kept between paints. While a slider is dragged everything outside its card is
+// unchanged, so the buffer from the frame before is still the right picture: a drag then repaints a card and two knobs
+// instead of nine tiles, the player and the footer, which is what made the value trail the pointer.
+static FRAME: Cell<(isize, isize, i32, i32)> = const { Cell::new((0, 0, 0, 0)) }; // (memory DC, bitmap, width, height)
+static FRAME_OK: Cell<bool> = const { Cell::new(false) }; // the buffer holds a finished frame // 0 none, 1 volume slider, 2 brightness slider
     static MENU_X: Cell<i32> = const { Cell::new(0) };
     static CONFIRM: Cell<i32> = const { Cell::new(-1) };
     static FIN: Cell<(i32, i32)> = const { Cell::new((0, 0)) }; // where the open flyout rests
@@ -1599,23 +1604,44 @@ fn inset(rc: RECT, d: i32) -> RECT {
     RECT { left: rc.left + d, top: rc.top + d, right: rc.right - d, bottom: rc.bottom - d }
 }
 
+/// The memory DC this window paints into, allocated once per size and kept: allocating a 450x600 bitmap per frame was
+/// a good part of the cost a drag could not afford.
+unsafe fn frame(wdc: HDC, w: i32, h: i32) -> HDC {
+    let (mut dc, mut bmp, cw, ch) = FRAME.get();
+    if dc == 0 || cw != w || ch != h {
+        if dc != 0 {
+            DeleteObject(bmp as _);
+            DeleteDC(dc as _);
+        }
+        dc = CreateCompatibleDC(wdc) as isize;
+        bmp = CreateCompatibleBitmap(wdc, w, h) as isize;
+        SelectObject(dc as _, bmp as _);
+        FRAME.set((dc, bmp, w, h));
+        FRAME_OK.set(false);
+    }
+    dc as _
+}
+
 unsafe fn paint(hw: HWND, k: Kind) {
     let mut ps: PAINTSTRUCT = zeroed();
     let wdc = BeginPaint(hw, &mut ps);
     let mut cr: RECT = zeroed();
     GetClientRect(hw, &mut cr);
     BUSY.set(false);
-    let (dc, bmp) = (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, cr.right, cr.bottom));
-    let old = SelectObject(dc, bmp);
-    fill(dc, cr, if style().light() { mix(pal().bg, pal().dim, 0.3) } else { mix(pal().bg, pal().text, 0.12) }, sc(16));
-    fill(dc, inset(cr, 1), pal().bg, sc(16));
-    winrust_common::style::backdrop(dc, inset(cr, 1), sc(100) as f32 / 100.0);
+    let dc = frame(wdc, cr.right, cr.bottom);
+    // a frame that only redraws the moved slider card, on top of the finished frame already in the buffer
+    let inc = k == Kind::Quick && DRAG.get() != 0 && FRAME_OK.get() && !style().light();
+    if !inc {
+        fill(dc, cr, if style().light() { mix(pal().bg, pal().dim, 0.3) } else { mix(pal().bg, pal().text, 0.12) }, sc(16));
+        fill(dc, inset(cr, 1), pal().bg, sc(16));
+        winrust_common::style::backdrop(dc, inset(cr, 1), sc(100) as f32 / 100.0);
+    }
     SetBkMode(dc, TRANSPARENT as i32);
     let (face, gface) = (wide(ui_face()), wide(winrust_common::style::icon_face()));
     let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(px), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
     let (f_txt, f_small, f_glyph, f_title, f_big) = (font(&face, 13, 400), font(&face, 12, 400), font(&gface, 16, 400), font(&face, 15, 600), font(&face, 34, 600));
     let (f_semi, f_head, f_gs, f_label) = (font(&face, 13, 600), font(&face, 18, 700), font(&gface, 11, 400), font(&face, 12, 600));
-    let (f_tile, f_val, f_sub) = (font(&face, 11, 600), font(&face, 11, 600), font(&face, 10, 400));
+    let (f_tile, f_val, f_sub) = (font(&face, 9, 500), font(&face, 11, 600), font(&face, 10, 400));
     let card = card();
     let of = SelectObject(dc, f_txt);
     let (w, h) = size(k);
@@ -1628,6 +1654,8 @@ unsafe fn paint(hw: HWND, k: Kind) {
     match k {
         Kind::Quick => {
             let rs = rects(k);
+            // everything above and below the slider card stays as the buffer has it
+            if !inc {
             let q = WIFI.get();
             let ssid = NETS.with_borrow(|n| n.iter().find(|n| n.connected).map(|n| n.ssid.clone()));
             let wsub = match (q >= 0, ssid) {
@@ -1700,9 +1728,14 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 SelectObject(dc, f_tile);
                 text(dc, names[i], r(tl + 4, tt + 42, tl + TILE_W - 4, tt + TILE_H - 2), mix(pal().text, pal().bg, 0.14), DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
             }
+            }
             // the sliders share one card: a round icon button, the track, the value on the right
             let n = sliders();
             let top = sl_top();
+            if inc {
+                // wipe the card's neighbourhood back to the panel colour, then draw the card again below
+                fill(dc, r(QPAD - 4, top - 4, w - QPAD + 4, top + SL_H * n + 6), pal().bg, 0);
+            }
             surface(dc, r(QPAD, top, w - QPAD, top + SL_H * n), card, sc(14));
             if n > 1 {
                 let y = top + SL_H;
@@ -1728,6 +1761,15 @@ unsafe fn paint(hw: HWND, k: Kind) {
             track(dc, slider_track(i, w), if muted { 0.0 } else { vol.max(0) as f32 / 100.0 });
             SelectObject(dc, f_val);
             text(dc, &if muted { "—".to_string() } else { format!("{}%", vol.max(0)) }, r(w - 92, top + SL_H * i, w - 20, top + SL_H * (i + 1)), if muted { BAD } else { mix(pal().text, pal().bg, 0.10) }, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+            if inc {
+                SelectObject(dc, of);
+                BitBlt(wdc, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY);
+                SelectObject(dc, of);
+                for f in [f_txt, f_small, f_glyph, f_title, f_big, f_semi, f_head, f_gs, f_label, f_tile, f_val, f_sub] {
+                    DeleteObject(f);
+                }
+                return;
+            }
             // the player: what plays now, previous / play-pause / next
             let mc = media_card(w);
             surface(dc, mc, card, sc(14));
@@ -1759,10 +1801,17 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 // the boxes below are built from foot_top(), which is unscaled: taking pill.top (scaled) through r()
                 // scaled them twice and put them past the window's bottom edge
                 let (pt, pb) = (foot_top(), foot_top() + FOOT_H);
-                SelectObject(dc, f_glyph);
-                text(dc, if ac { "\u{E83E}" } else { "\u{E83F}" }, r(QPAD + 8, pt, QPAD + 32, pb), if ac { GOOD } else if pct <= 15 { BAD } else { mix(pal().text, pal().bg, 0.16) }, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                // a drawn battery that fills up to the level (the icon font's battery glyph is always full), as on the bar
+                let col = if ac { GOOD } else if pct <= 15 { BAD } else { mix(pal().text, pal().bg, 0.16) };
+                let (bw, bh) = (17, 10);
+                let (bx, by) = (QPAD + 9, pt + (FOOT_H - bh) / 2 - 1);
+                fill(dc, RECT { left: bx, top: by, right: bx + bw, bottom: by + bh }, col, sc(3));
+                fill(dc, RECT { left: bx + 1, top: by + 1, right: bx + bw - 1, bottom: by + bh - 1 }, card, sc(2));
+                let fw = (((bw - 2) * pct + 99) / 100).max(1);
+                fill(dc, RECT { left: bx + 1, top: by + 2, right: bx + 1 + fw, bottom: by + bh - 2 }, col, sc(1));
+                fill(dc, RECT { left: bx + bw + 1, top: by + 2, right: bx + bw + 2, bottom: by + bh - 2 }, col, sc(1));
                 SelectObject(dc, f_val);
-                text(dc, &format!("{pct}%"), r(QPAD + 32, pt, QPAD + 80, pb), mix(pal().text, pal().bg, 0.12), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                text(dc, &format!("{pct}%"), r(QPAD + 32, pt, QPAD + 82, pb), mix(pal().text, pal().bg, 0.12), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             }
             let gear = gear_circle(w);
             surface(dc, gear, card, sc(FOOT_H));
@@ -2190,9 +2239,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
     for f in [f_txt, f_small, f_glyph, f_title, f_big, f_semi, f_head, f_gs, f_label, f_tile, f_val, f_sub] {
         DeleteObject(f);
     }
-    SelectObject(dc, old);
-    DeleteObject(bmp);
-    DeleteDC(dc);
+    FRAME_OK.set(true);
     if BUSY.get() {
         SetTimer(hw, 2, 16, None); // next animation frame
     } else {
