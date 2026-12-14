@@ -34,6 +34,7 @@ mod second; // a bar on every other monitor
 mod notif; // notifications under the calendar
 mod thumbs;
 mod wmi;
+mod bright; // the display's own brightness, fast enough to follow a slider
 use {tray::*, status::*, run::*, shot::*, lang::*, settings::*};
 use windows::{
     Win32::{

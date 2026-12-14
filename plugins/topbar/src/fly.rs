@@ -472,71 +472,13 @@ fn filtered() -> Vec<usize> {
     v.into_iter().map(|x| x.2).collect()
 }
 
-/// The built-in panel through the video driver (`\\.\LCD`, what Windows' own slider talks to): needs no admin rights and no
-/// PowerShell. IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS 0x230498 answers (policy, AC %, DC %); IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS
-/// 0x23049C takes the same three bytes (policy 3: both). No panel (a desktop PC) = the open fails.
-fn lcd_io(code: u32, input: Option<[u8; 3]>) -> Option<[u8; 3]> {
-    use windows_sys::Win32::{
-        Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING},
-        System::IO::DeviceIoControl,
-    };
-    unsafe {
-        let h = CreateFileW(wide(r"\\.\LCD").as_ptr(), 0xC000_0000, FILE_SHARE_READ | FILE_SHARE_WRITE, null(), OPEN_EXISTING, 0, null_mut());
-        if h == INVALID_HANDLE_VALUE {
-            return None;
-        }
-        let (mut out, mut n) = ([0u8; 3], 0u32);
-        let ok = match input {
-            Some(i) => DeviceIoControl(h, code, i.as_ptr().cast(), 3, null_mut(), 0, &mut n, null_mut()),
-            None => DeviceIoControl(h, code, null(), 0, out.as_mut_ptr().cast(), 3, &mut n, null_mut()),
-        } != 0;
-        CloseHandle(h);
-        ok.then_some(out)
-    }
-}
-
 fn read_brightness() {
-    std::thread::spawn(|| {
-        let ac = unsafe {
-            let mut s: windows_sys::Win32::System::Power::SYSTEM_POWER_STATUS = zeroed();
-            windows_sys::Win32::System::Power::GetSystemPowerStatus(&mut s) != 0 && s.ACLineStatus == 1
-        };
-        let v = lcd_io(0x23_0498, None).map(|b| if ac { b[1] } else { b[2] } as i32).filter(|v| *v <= 100).or_else(|| {
-            // no answer from the driver: WMI (some panels only show up there)
-            crate::wmi::int(r"root\WMI", "SELECT CurrentBrightness FROM WmiMonitorBrightness", "CurrentBrightness")
-        });
-        BRIGHT.store(v.unwrap_or(-1), Relaxed);
-    });
+    std::thread::spawn(|| BRIGHT.store(crate::bright::read(), Relaxed));
 }
 
-static BRIGHT_WANT: AtomicI32 = AtomicI32::new(-1); // the newest value the slider asked for, -1 = nothing pending
-static BRIGHT_ONCE: AtomicBool = AtomicBool::new(false);
-
-/// Makes the display follow the slider. A drag asks for a new value many times a second and each request used to spawn
-/// its own thread, so dozens of IOCTLs raced each other and the last one to finish won: the panel said 40 %, the panel
-/// stayed at 3 %. One worker now takes the newest value, and values that arrive while it is writing are folded into the
-/// next write.
-fn request_brightness(v: i32) {
-    BRIGHT_WANT.store(v.clamp(0, 100), Relaxed);
-    if BRIGHT_ONCE.swap(true, Relaxed) {
-        return;
-    }
-    std::thread::spawn(|| loop {
-        let v = BRIGHT_WANT.swap(-1, Relaxed);
-        if v < 0 {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            continue;
-        }
-        let b = v as u8;
-        if lcd_io(0x23_049C, Some([3, b, b])).is_none() {
-            crate::wmi::set_brightness(b);
-        }
-    });
-}
-
-/// Applies `v` at once on the next tick of the worker (the slider, the wheel and the release all go through it).
+/// Hands `v` to the brightness worker: the display follows the pointer while dragging, not only when the button comes up.
 fn set_brightness(v: i32) {
-    request_brightness(v);
+    crate::bright::request(v);
 }
 
 /// Runs `f` for every Wi-Fi adapter with one open WLAN handle.
@@ -913,10 +855,10 @@ fn sliders() -> i32 {
     if BRIGHT.load(Relaxed) >= 0 { 2 } else { 1 }
 }
 fn media_top() -> i32 {
-    sl_top() + SL_H * sliders() + 10
+    sl_top() + SL_H * sliders() + 12
 }
 fn foot_top() -> i32 {
-    media_top() + CARD_H + 10
+    media_top() + CARD_H + 12
 }
 fn quick_h() -> i32 {
     foot_top() + FOOT_H + 12
@@ -943,7 +885,7 @@ fn slider_track(i: i32, w: i32) -> RECT {
 
 /// The battery pill and the settings gear on the footer line.
 fn battery_pill() -> RECT {
-    r(QPAD, foot_top(), QPAD + 84, foot_top() + FOOT_H)
+    r(QPAD, foot_top(), QPAD + 86, foot_top() + FOOT_H)
 }
 fn gear_circle(w: i32) -> RECT {
     r(w - QPAD - FOOT_H, foot_top(), w - QPAD, foot_top() + FOOT_H)
@@ -1379,7 +1321,7 @@ unsafe fn slide(a: Act, x: i32, rect: RECT) {
     } else {
         let v = ((f * 100.0) as i32).max(1);
         BRIGHT.store(v, Relaxed);
-        request_brightness(v); // the display follows the knob while dragging, not only when the button comes up
+        crate::bright::request(v); // the display follows the knob while dragging, not only when the button comes up
     }
 }
 
@@ -1673,7 +1615,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
     let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(px), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
     let (f_txt, f_small, f_glyph, f_title, f_big) = (font(&face, 13, 400), font(&face, 12, 400), font(&gface, 16, 400), font(&face, 15, 600), font(&face, 34, 600));
     let (f_semi, f_head, f_gs, f_label) = (font(&face, 13, 600), font(&face, 18, 700), font(&gface, 11, 400), font(&face, 12, 600));
-    let (f_tile, f_val, f_sub) = (font(&face, 11, 600), font(&face, 12, 600), font(&face, 11, 400));
+    let (f_tile, f_val, f_sub) = (font(&face, 11, 600), font(&face, 11, 600), font(&face, 10, 400));
     let card = card();
     let of = SelectObject(dc, f_txt);
     let (w, h) = size(k);
@@ -1814,10 +1756,13 @@ unsafe fn paint(hw: HWND, k: Kind) {
             if pct >= 0 {
                 let pill = battery_pill();
                 surface(dc, pill, card, sc(FOOT_H));
+                // the boxes below are built from foot_top(), which is unscaled: taking pill.top (scaled) through r()
+                // scaled them twice and put them past the window's bottom edge
+                let (pt, pb) = (foot_top(), foot_top() + FOOT_H);
                 SelectObject(dc, f_glyph);
-                text(dc, if ac { "\u{E83E}" } else { "\u{E83F}" }, r(QPAD + 8, pill.top, QPAD + 32, pill.bottom), if ac { GOOD } else if pct <= 15 { BAD } else { mix(pal().text, pal().bg, 0.14) }, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                text(dc, if ac { "\u{E83E}" } else { "\u{E83F}" }, r(QPAD + 8, pt, QPAD + 32, pb), if ac { GOOD } else if pct <= 15 { BAD } else { mix(pal().text, pal().bg, 0.16) }, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 SelectObject(dc, f_val);
-                text(dc, &format!("{pct}%"), r(QPAD + 32, pill.top, QPAD + 78, pill.bottom), mix(pal().text, pal().bg, 0.10), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                text(dc, &format!("{pct}%"), r(QPAD + 32, pt, QPAD + 80, pb), mix(pal().text, pal().bg, 0.12), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             }
             let gear = gear_circle(w);
             surface(dc, gear, card, sc(FOOT_H));
