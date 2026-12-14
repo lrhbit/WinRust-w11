@@ -892,13 +892,13 @@ unsafe fn tiles_drawn() -> [(i32, i32); TILES as usize] {
 const QW: i32 = 360; // the quick settings panel's width, logical px
 const QPAD: i32 = 16; // the air on both sides of every card
 const TILE_W: i32 = 104; // one tile: the round icon on top, the name under it, the state under that
-const TILE_H: i32 = 76;
+const TILE_H: i32 = 74;
 const PITCH_X: i32 = 112; // tile to tile across
-const PITCH_Y: i32 = 84; // row to row
+const PITCH_Y: i32 = 82; // row to row
 const GRID_TOP: i32 = 12;
-const SL_H: i32 = 46; // one slider row inside the card
-const CARD_H: i32 = 56; // the player card
-const FOOT_H: i32 = 34;
+const SL_H: i32 = 44; // one slider row inside the card
+const CARD_H: i32 = 52; // the player card
+const FOOT_H: i32 = 32;
 const BADGE: i32 = 30; // the round icon's box inside a tile
 
 // Everything below is in unscaled pixels: size() hands these to pop(), which scales them once, and paint() scales only
@@ -930,20 +930,20 @@ fn media_card(w: i32) -> RECT {
 
 /// The round icon button of slider row `i` (a mute toggle on the volume row).
 fn slider_icon(i: i32) -> RECT {
-    let y = sl_top() + SL_H * i + (SL_H - 34) / 2;
-    r(QPAD + 8, y, QPAD + 42, y + 34)
+    let y = sl_top() + SL_H * i + (SL_H - 32) / 2;
+    r(QPAD + 8, y, QPAD + 40, y + 32)
 }
 
 /// The track of slider row `i`: the icon button on the left, the value text on the right. It is also the row's hit
 /// target, so the pointer has to stay on the track (sliding inside it maps to the same span the knob is drawn over).
 fn slider_track(i: i32, w: i32) -> RECT {
     let y = sl_top() + SL_H * i;
-    r(66, y + 10, w - 100, y + SL_H - 10)
+    r(66, y + 9, w - 100, y + SL_H - 9)
 }
 
 /// The battery pill and the settings gear on the footer line.
 fn battery_pill() -> RECT {
-    r(QPAD, foot_top(), QPAD + 88, foot_top() + FOOT_H)
+    r(QPAD, foot_top(), QPAD + 84, foot_top() + FOOT_H)
 }
 fn gear_circle(w: i32) -> RECT {
     r(w - QPAD - FOOT_H, foot_top(), w - QPAD, foot_top() + FOOT_H)
@@ -1673,6 +1673,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
     let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(px), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
     let (f_txt, f_small, f_glyph, f_title, f_big) = (font(&face, 13, 400), font(&face, 12, 400), font(&gface, 16, 400), font(&face, 15, 600), font(&face, 34, 600));
     let (f_semi, f_head, f_gs, f_label) = (font(&face, 13, 600), font(&face, 18, 700), font(&gface, 11, 400), font(&face, 12, 600));
+    let (f_tile, f_val, f_sub) = (font(&face, 11, 600), font(&face, 12, 600), font(&face, 11, 400));
     let card = card();
     let of = SelectObject(dc, f_txt);
     let (w, h) = size(k);
@@ -1702,7 +1703,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             let (hot, night) = (crate::quick::hotspot(), crate::quick::night_light());
             let states = [q >= 0, bt == Some(true), air == Some(true), acc, eco, false, hot == Some(true), night == Some(true), false];
             let tiles = [
-                ("\u{E701}", "Wi‑Fi".to_string(), wsub),
+                ("\u{E701}", "Wi‑Fi".to_string(), wsub.clone()),
                 ("\u{E702}", t!("Bluetooth", "Bluetooth", ja: "Bluetooth", pt: "Bluetooth", zh: "蓝牙").to_string(), onoff(bt)),
                 ("\u{E709}", t!("Авиарежим", "Airplane mode", ja: "機内モード", pt: "Modo avião", zh: "飞行模式").to_string(), onoff(air)),
                 ("\u{E776}", t!("Спец. возможности", "Accessibility", ja: "アクセシビリティ", pt: "Acessibilidade", zh: "辅助功能").to_string(), onoff(Some(acc))),
@@ -1712,13 +1713,21 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 ("\u{E708}", t!("Ночной свет", "Night light", ja: "夜間光", pt: "Luz noturna", zh: "夜间模式").to_string(), onoff(night)),
                 ("\u{E7F4}", t!("Проецировать", "Project", ja: "表示", pt: "Projetar", zh: "投影").to_string(), String::new()),
             ];
+            // a tile's name is its identity, not its state: the Wi-Fi tile shows the network it is on and the
+            // Bluetooth tile the device it is talking to. Whether a tile is on reads from its tint and its lit icon.
+            let bt_n = if bt == Some(true) { crate::quick::bt_name() } else { None }; // asked once, not once per tile
+            let names: Vec<&str> = tiles.iter().enumerate().map(|(i, (_, label, _))| match i {
+                0 if q >= 0 => wsub.as_str(),
+                1 => bt_n.as_deref().unwrap_or(label.as_str()),
+                _ => label.as_str(),
+            }).collect();
             let drawn = tiles_drawn();
             let lifted = TILE_GRAB.get().filter(|&g| dragging(g)).map(|g| g.0 as usize);
             // the dragged tile last, so it passes over the others
             let mut ids: Vec<usize> = (0..tiles.len()).filter(|&i| Some(i) != lifted).collect();
             ids.extend(lifted);
             for i in ids {
-                let (glyph, label, sub) = &tiles[i];
+                let (glyph, _, _) = &tiles[i];
                 let (tl, tt) = drawn[i];
                 let full = r(tl, tt, tl + TILE_W, tt + TILE_H);
                 if lifted == Some(i) {
@@ -1729,9 +1738,8 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 let base = if on { mix(card, pal().accent, 0.10) } else { card };
                 surface(dc, full, base, sc(14));
                 g(Act::Tile(i as u8), inset(full, 1), base, mix(base, pal().text, 0.05), sc(12));
-                // the icon sits centred on top, the name under it, the state under the name: three lines with their own
-                // room instead of a block of text pushed into the tile's left half
-                let badge = r(tl + (TILE_W - BADGE) / 2, tt + 9, tl + (TILE_W + BADGE) / 2, tt + 9 + BADGE);
+                // two lines: the icon centred on top, the name under it, both with room to spare at the tile's edge
+                let badge = r(tl + (TILE_W - BADGE) / 2, tt + 11, tl + (TILE_W + BADGE) / 2, tt + 11 + BADGE);
                 fill(dc, badge, if on { pal().accent } else { mix(card, pal().text, 0.08) }, sc(BADGE));
                 let ink = if on { on_accent() } else { pal().text };
                 if i == 0 {
@@ -1747,14 +1755,8 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     SelectObject(dc, f_gs);
                     text(dc, "\u{E76C}", mr, pal().dim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 }
-                // the name keeps its own line; a tile with no state gets the whole lower half
-                SelectObject(dc, f_label);
-                let name_box = if sub.is_empty() { r(tl + 4, tt + 41, tl + TILE_W - 4, tt + TILE_H - 4) } else { r(tl + 4, tt + 40, tl + TILE_W - 4, tt + 58) };
-                text(dc, label.as_str(), name_box, pal().text, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-                if !sub.is_empty() {
-                    SelectObject(dc, f_small);
-                    text(dc, sub, r(tl + 4, tt + 57, tl + TILE_W - 4, tt + TILE_H - 2), pal().dim, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-                }
+                SelectObject(dc, f_tile);
+                text(dc, names[i], r(tl + 4, tt + 42, tl + TILE_W - 4, tt + TILE_H - 2), mix(pal().text, pal().bg, 0.14), DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
             }
             // the sliders share one card: a round icon button, the track, the value on the right
             let n = sliders();
@@ -1768,32 +1770,32 @@ unsafe fn paint(hw: HWND, k: Kind) {
             let mut i = 0;
             if b >= 0 {
                 let ic = slider_icon(0);
-                fill(dc, ic, mix(card, pal().text, 0.07), sc(34));
+                fill(dc, ic, mix(card, pal().text, 0.06), sc(32));
                 SelectObject(dc, f_glyph);
-                text(dc, "\u{E706}", ic, mix(pal().dim, pal().text, 0.55), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                text(dc, "\u{E706}", ic, mix(pal().dim, pal().text, 0.5), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 track(dc, slider_track(0, w), b as f32 / 100.0);
-                SelectObject(dc, f_semi);
-                text(dc, &format!("{b}%"), r(w - 92, top, w - 20, top + SL_H), pal().text, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                SelectObject(dc, f_val);
+                text(dc, &format!("{b}%"), r(w - 92, top, w - 20, top + SL_H), mix(pal().text, pal().bg, 0.10), DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
                 i = 1;
             }
             let ic = slider_icon(i);
-            fill(dc, ic, mix(card, pal().text, 0.07), sc(34));
-            g(Act::Mute, ic, mix(card, pal().text, 0.07), mix(card, pal().text, 0.16), sc(34));
+            fill(dc, ic, mix(card, pal().text, 0.06), sc(32));
+            g(Act::Mute, ic, mix(card, pal().text, 0.06), mix(card, pal().text, 0.16), sc(32));
             SelectObject(dc, f_glyph);
-            text(dc, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, ic, if muted { BAD } else { mix(pal().dim, pal().text, 0.55) }, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            text(dc, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, ic, if muted { BAD } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             track(dc, slider_track(i, w), if muted { 0.0 } else { vol.max(0) as f32 / 100.0 });
-            SelectObject(dc, f_semi);
-            text(dc, &if muted { "—".to_string() } else { format!("{}%", vol.max(0)) }, r(w - 92, top + SL_H * i, w - 20, top + SL_H * (i + 1)), if muted { BAD } else { pal().text }, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+            SelectObject(dc, f_val);
+            text(dc, &if muted { "—".to_string() } else { format!("{}%", vol.max(0)) }, r(w - 92, top + SL_H * i, w - 20, top + SL_H * (i + 1)), if muted { BAD } else { mix(pal().text, pal().bg, 0.10) }, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
             // the player: what plays now, previous / play-pause / next
             let mc = media_card(w);
             surface(dc, mc, card, sc(14));
             let m = crate::quick::MEDIA.lock().unwrap().clone();
             let tr = RECT { left: mc.left + sc(14), top: mc.top + sc(9), right: mc.right - sc(12 + 36 * 3), bottom: mc.top + sc(28) };
-            SelectObject(dc, f_semi);
+            SelectObject(dc, f_val);
             match &m {
                 Some(m) => {
-                    text(dc, if m.title.is_empty() { t!("Без названия", "Untitled", ja: "タイトルなし", pt: "Sem título", zh: "无标题") } else { m.title.as_str() }, tr, pal().text, DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER | DT_SINGLELINE);
-                    SelectObject(dc, f_small);
+                    text(dc, if m.title.is_empty() { t!("Без названия", "Untitled", ja: "タイトルなし", pt: "Sem título", zh: "无标题") } else { m.title.as_str() }, tr, mix(pal().text, pal().bg, 0.10), DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER | DT_SINGLELINE);
+                    SelectObject(dc, f_sub);
                     text(dc, &m.artist, RECT { top: tr.bottom, bottom: mc.bottom - sc(8), ..tr }, pal().dim, DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER | DT_SINGLELINE);
                 }
                 None => text(dc, t!("Ничего не воспроизводится", "Nothing playing", ja: "再生中のメディアはありません", pt: "Nada em reprodução", zh: "没有正在播放的内容"), RECT { top: mc.top, bottom: mc.bottom, ..tr }, pal().dim, DT_LEFT | DT_VCENTER | DT_SINGLELINE),
@@ -1813,9 +1815,9 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 let pill = battery_pill();
                 surface(dc, pill, card, sc(FOOT_H));
                 SelectObject(dc, f_glyph);
-                text(dc, if ac { "\u{E83E}" } else { "\u{E83F}" }, r(QPAD + 8, pill.top, QPAD + 34, pill.bottom), if ac { GOOD } else if pct <= 15 { BAD } else { pal().text }, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-                SelectObject(dc, f_semi);
-                text(dc, &format!("{pct}%"), r(QPAD + 34, pill.top, QPAD + 82, pill.bottom), pal().text, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                text(dc, if ac { "\u{E83E}" } else { "\u{E83F}" }, r(QPAD + 8, pill.top, QPAD + 32, pill.bottom), if ac { GOOD } else if pct <= 15 { BAD } else { mix(pal().text, pal().bg, 0.14) }, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                SelectObject(dc, f_val);
+                text(dc, &format!("{pct}%"), r(QPAD + 32, pill.top, QPAD + 78, pill.bottom), mix(pal().text, pal().bg, 0.10), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             }
             let gear = gear_circle(w);
             surface(dc, gear, card, sc(FOOT_H));
@@ -2240,7 +2242,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
 
     BitBlt(wdc, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY);
     SelectObject(dc, of);
-    for f in [f_txt, f_small, f_glyph, f_title, f_big, f_semi, f_head, f_gs, f_label] {
+    for f in [f_txt, f_small, f_glyph, f_title, f_big, f_semi, f_head, f_gs, f_label, f_tile, f_val, f_sub] {
         DeleteObject(f);
     }
     SelectObject(dc, old);
