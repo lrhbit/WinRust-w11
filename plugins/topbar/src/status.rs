@@ -31,6 +31,18 @@ pub(crate) unsafe fn set_volume(v: i32) {
     }
 }
 
+/// While a slider is dragged: `set_volume` drops the cached endpoint before every call (the default device may have
+/// changed since), which re-runs the whole COM enumerator once per pixel of the drag and makes the slider lag behind
+/// the pointer. This one keeps the endpoint and skips the read-back; the caller settles the result on mouse-up.
+pub(crate) unsafe fn set_volume_drag(v: i32) {
+    let v = v.clamp(0, 100);
+    if let Some(e) = endpoint() {
+        let _ = e.SetMasterVolumeLevelScalar(v as f32 / 100.0, null());
+        let _ = e.SetMute(v <= 0, null());
+    }
+    VOL.set((v, v <= 0));
+}
+
 pub(crate) unsafe fn add_volume(delta: i32) {
     if let Some(e) = endpoint() {
         let v = (VOL.get().0.max(0) + delta).clamp(0, 100);
