@@ -1,9 +1,10 @@
-# Builds and tests pushes to main and pull requests. Only pushes to main retain the installer artifact.
+# Builds and tests pushes to main and pull requests. Only pushes to main (and a manual run) retain the installer artifact.
 name: build
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   build:
@@ -23,7 +24,7 @@ jobs:
         run: cargo test
         working-directory: plugins/rust-search
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push'
+        if: github.event_name != 'pull_request'
         with:
           name: WinRust
           path: target/release/plugin-launcher.exe
