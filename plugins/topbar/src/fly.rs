@@ -1821,18 +1821,25 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 // the boxes below are built from foot_top(), which is unscaled: taking pill.top (scaled) through r()
                 // scaled them twice and put them past the window's bottom edge
                 let (pt, pb) = (foot_top(), foot_top() + FOOT_H);
-                // a drawn battery that fills up to the level (the icon font's battery glyph is always full), as on the bar
+                // A solid battery with no rim: the filled part is the level, the rest is the same shape in a faint tone
+                // (the icon font's battery glyph is full at any charge). Icon and number are one group, centred in the
+                // pill. All of it in device px, measured from the pill, so the two never drift apart.
                 let col = if ac { GOOD } else if pct <= 15 { BAD } else { mix(pal().text, pal().bg, 0.16) };
-                let (bw, bh) = (17, 10);
-                let (bx, by) = (QPAD + 9, pt + (FOOT_H - bh) / 2 - 1);
-                // every box goes through `r`: logical px on the left, device px on the canvas, so they land where the pill is
-                fill(dc, r(bx, by, bx + bw, by + bh), col, sc(3));
-                fill(dc, r(bx + 1, by + 1, bx + bw - 1, by + bh - 1), card, sc(2));
-                let fw = (((bw - 2) * pct + 99) / 100).max(1);
-                fill(dc, r(bx + 1, by + 2, bx + 1 + fw, by + bh - 2), col, sc(1));
-                fill(dc, r(bx + bw + 1, by + 2, bx + bw + 2, by + bh - 2), col, sc(1));
                 SelectObject(dc, f_val);
-                text(dc, &format!("{pct}%"), r(QPAD + 32, pt, QPAD + 82, pb), mix(pal().text, pal().bg, 0.12), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                let label = format!("{pct}%");
+                let (tw, _) = text_size(dc, f_val, &label);
+                let (pw, ph) = (sc(86), sc(FOOT_H));
+                let (bw, bh, gap) = (sc(16), sc(9), sc(5));
+                let x0 = sc(QPAD) + (pw - bw - gap - tw) / 2;
+                let y0 = sc(pt) + (ph - bh) / 2;
+                let body = RECT { left: x0, top: y0, right: x0 + bw, bottom: y0 + bh };
+                fill(dc, body, mix(card, pal().text, 0.22), sc(2));
+                let fw = (bw * pct / 100).max(if pct > 0 { sc(1) } else { 0 });
+                if fw > 0 {
+                    fill(dc, RECT { left: x0, top: y0, right: x0 + fw, bottom: y0 + bh }, col, sc(2));
+                }
+                fill(dc, RECT { left: x0 + bw + sc(1), top: y0 + sc(2), right: x0 + bw + sc(2), bottom: y0 + bh - sc(2) }, col, sc(1));
+                text(dc, &label, RECT { left: x0 + bw + gap, top: sc(pt), right: sc(QPAD + 86), bottom: sc(pb) }, mix(pal().text, pal().bg, 0.12), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             }
             let gear = gear_circle(w);
             surface(dc, gear, card, sc(FOOT_H));
