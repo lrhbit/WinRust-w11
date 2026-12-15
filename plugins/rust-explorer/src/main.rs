@@ -579,6 +579,31 @@ fn open_code(what: &Path) {
 }
 
 /// The shell menu for the selection, with our "Compress to ZIP" / "Extract here" on top.
+/// The Recycle Bin's own menu: empty it, open it, its properties. The bin is a shell item with no path, so `selected`
+/// leaves it out and a right click on it used to fall through to the desktop's own menu.
+fn bin_menu(h: HWND) {
+    if sh::show(h, &[PathBuf::from(BIN)], &[]).is_err() {
+        unsafe { bg_menu(h) }; // the shell would not answer for it: better the desktop menu than nothing at all
+    }
+}
+
+/// The selected rows are the Recycle Bin and nothing else.
+fn bin_selected() -> bool {
+    ST.with_borrow(|st| {
+        let (mut bin, mut i) = (false, -1isize);
+        loop {
+            i = put(st.list, LVM_GETNEXTITEM, i as usize, LVNI_SELECTED as isize);
+            let Some(r) = usize::try_from(i).ok().and_then(|i| st.rows.get(i)) else { break };
+            if r.name == BIN {
+                bin = true;
+            } else if !r.hdr {
+                return false; // a real item is selected as well: its menu wins
+            }
+        }
+        bin
+    })
+}
+
 fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf]) {
     if zipx::split_zip(dir).is_some() { return zip_menu(h, paths); }
     let mut extra = vec![
@@ -753,6 +778,8 @@ unsafe fn bg_menu(h: HWND) {
         if disk.is_some() { menu::item(m, 6, "\u{EDA2}", t!("Занятое место (WinRust Disk)", "Disk usage (WinRust Disk)", ja: "ディスク使用量 (WinRust Disk)", pt: "Uso do disco (WinRust Disk)", zh: "磁盘占用（WinRust Disk）"), false); }
         menu::item(m, 5, "\u{E946}", t!("Свойства", "Properties", ja: "プロパティ", pt: "Propriedades", zh: "属性"), false);
     } else {
+        // Few rows, everything that is not a verb of its own inside a submenu: a flat list of twenty items is a wall of
+        // text to read every time and no two clicks land in the same place.
         let view = CreatePopupMenu();
         let sizes = CreatePopupMenu();
         for (id, size) in [(40usize, 75), (41, 85), (42, 100), (43, 125)] {
@@ -770,17 +797,18 @@ unsafe fn bg_menu(h: HWND) {
         menu::item(sort, 9, "\u{E787}", t!("Упорядочить значки по дате", "Sort icons by date", ja: "日付順にアイコンを並べ替え", pt: "Classificar ícones por data", zh: "按日期排列图标"), false);
         menu::item(sort, 10, "\u{E9D9}", t!("Упорядочить значки по размеру", "Sort icons by size", ja: "サイズ順にアイコンを並べ替え", pt: "Classificar ícones por tamanho", zh: "按大小排列图标"), false);
         menu::submenu(m, "\u{E8CB}", t!("Сортировка", "Sort by", ja: "並べ替え", pt: "Classificar por", zh: "排序方式"), sort);
-        menu::sep(m);
-        menu::item(m, 4, "\u{E72C}", t!("Обновить", "Refresh", ja: "最新の情報に更新", pt: "Atualizar", zh: "刷新"), false);
-        menu::item_state(m, 3, "\u{E77F}", t!("Вставить", "Paste", ja: "貼り付け", pt: "Colar", zh: "粘贴"), false, can_paste);
-        if let Some(term) = terminal_menu() { menu::submenu(m, "\u{E756}", t!("Открыть в терминале", "Open in Terminal", ja: "ターミナルで開く", pt: "Abrir no Terminal", zh: "在终端中打开"), term); }
         menu::submenu(m, "\u{E710}", t!("Создать", "New", ja: "新規作成", pt: "Novo", zh: "新建"), new);
+        if let Some(term) = terminal_menu() { menu::submenu(m, "\u{E756}", t!("Открыть в терминале", "Open in Terminal", ja: "ターミナルで開く", pt: "Abrir no Terminal", zh: "在终端中打开"), term); }
         menu::sep(m);
+        menu::item_state(m, 3, "\u{E77F}", t!("Вставить", "Paste", ja: "貼り付け", pt: "Colar", zh: "粘贴"), false, can_paste);
+        menu::item(m, 4, "\u{E72C}", t!("Обновить", "Refresh", ja: "最新の情報に更新", pt: "Atualizar", zh: "刷新"), false);
         if disk.is_some() { menu::item(m, 6, "\u{EDA2}", t!("Занятое место (WinRust Disk)", "Disk usage (WinRust Disk)", ja: "ディスク使用量 (WinRust Disk)", pt: "Uso do disco (WinRust Disk)", zh: "磁盘占用（WinRust Disk）"), false); }
-        menu::item(m, 5, "\u{E946}", t!("Свойства", "Properties", ja: "プロパティ", pt: "Propriedades", zh: "属性"), false);
         menu::sep(m);
-        menu::item(m, 35, "\u{E7F4}", t!("Параметры экрана", "Display settings", ja: "ディスプレイ設定", pt: "Configurações de exibição", zh: "显示设置"), false);
-        menu::item(m, 36, "\u{E771}", t!("Персонализация", "Personalize", ja: "個人用設定", pt: "Personalizar", zh: "个性化"), false);
+        let show = CreatePopupMenu();
+        menu::item(show, 35, "\u{E7F4}", t!("Параметры экрана", "Display settings", ja: "ディスプレイ設定", pt: "Configurações de exibição", zh: "显示设置"), false);
+        menu::item(show, 36, "\u{E771}", t!("Персонализация", "Personalize", ja: "個人用設定", pt: "Personalizar", zh: "个性化"), false);
+        menu::submenu(m, "\u{E7F4}", t!("Экран", "Display", ja: "画面", pt: "Tela", zh: "显示"), show);
+        menu::item(m, 5, "\u{E946}", t!("Свойства", "Properties", ja: "プロパティ", pt: "Propriedades", zh: "属性"), false);
     }
     let id = menu::track(h, m);
     let dir = cur_dir();
@@ -2684,7 +2712,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             // NM_RCLICK returns 1, so this only sees what it missed (#125, #359)
             WM_CONTEXTMENU if desk() => {
                 let (list, dir, paths) = selected();
-                if wp as HWND == list && !icons_hidden() && !paths.is_empty() { item_menu(h, &dir, &paths); } else { bg_menu(h); }
+                if bin_selected() {
+                    bin_menu(h);
+                } else if wp as HWND == list && !icons_hidden() && !paths.is_empty() {
+                    item_menu(h, &dir, &paths);
+                } else {
+                    bg_menu(h);
+                }
                 0
             }
             WM_DESKCHANGED => { SetTimer(h, 8, 300, None); 0 } // debounce
