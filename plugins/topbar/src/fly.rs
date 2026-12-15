@@ -109,6 +109,11 @@ fn phy_name(t: i32) -> &'static str {
 static APPS: Mutex<Vec<(String, Vec<u16>)>> = Mutex::new(Vec::new()); // Start menu shortcuts: (name, .lnk path)
 pub static PREVIEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); // `--preview`: stays open without focus
 static BRIGHT: AtomicI32 = AtomicI32::new(-1); // -1 = no controllable display (desktop PC)
+// The slider is the only source of the level: the system is written from it, never the other way round. Reading the
+// level back takes tens to hundreds of milliseconds (WMI, the LCD device), so a read started when the panel opened can
+// land in the middle of a drag - this counter lets such a late read see that the pointer has spoken since and drop
+// its stale number instead of yanking the knob backwards.
+static BRIGHT_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 const ROWS: usize = 10;
 /// The app list starts under the store banner, or in its place (#352).
 fn list_y() -> i32 { if crate::opt(crate::Opt::NoStore) != 0 { 66 } else { 128 } }
@@ -478,7 +483,20 @@ fn filtered() -> Vec<usize> {
 }
 
 fn read_brightness() {
-    std::thread::spawn(|| BRIGHT.store(crate::bright::read(), Relaxed));
+    let seq = BRIGHT_SEQ.load(Relaxed);
+    std::thread::spawn(move || {
+        let v = crate::bright::read();
+        if BRIGHT_SEQ.load(Relaxed) == seq {
+            BRIGHT.store(v, Relaxed); // nobody touched the slider while the read was in flight
+        }
+    });
+}
+
+/// One write from the pointer: the knob and the number move now, the display catches up on its own thread.
+fn set_bright_local(v: i32) {
+    BRIGHT_SEQ.fetch_add(1, Relaxed);
+    BRIGHT.store(v, Relaxed);
+    crate::bright::request(v);
 }
 
 /// Hands `v` to the brightness worker: the display follows the pointer while dragging, not only when the button comes up.
@@ -1325,8 +1343,10 @@ unsafe fn slide(a: Act, x: i32, rect: RECT) {
         set_volume_drag((f * 100.0).round() as i32);
     } else {
         let v = ((f * 100.0) as i32).max(1);
-        BRIGHT.store(v, Relaxed);
-        crate::bright::request(v); // the display follows the knob while dragging, not only when the button comes up
+        if v != BRIGHT.load(Relaxed) {
+            // only a real change goes to the display: a write per pixel made the worker queue up work for nothing
+            set_bright_local(v); // the display follows the knob while dragging, not only when the button comes up
+        }
     }
 }
 
@@ -2299,7 +2319,10 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 SetWindowPos(hw, null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
                 SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 1);
             }
-            InvalidateRect(hw, null(), 0);
+            if DRAG.get() == 0 {
+                // a full repaint takes tens of milliseconds: skipped while the pointer is down, the drag repaints itself
+                InvalidateRect(hw, null(), 0);
+            }
         }
         WM_MOUSEMOVE => {
             if let Some((t, down, _)) = TILE_GRAB.get() {
@@ -2394,9 +2417,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                     let step = if up { 2 } else { -2 };
                     match (over, BRIGHT.load(Relaxed) >= 0) {
                         (Some(Act::BrightSlide), true) => {
-                            let v = (BRIGHT.load(Relaxed) + step).clamp(1, 100);
-                            BRIGHT.store(v, Relaxed);
-                            set_brightness(v);
+                            set_bright_local((BRIGHT.load(Relaxed) + step).clamp(1, 100));
                         }
                         _ => add_volume(step),
                     }
