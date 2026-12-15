@@ -1661,7 +1661,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
     let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(px), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
     let (f_txt, f_small, f_glyph, f_title, f_big) = (font(&face, 13, 400), font(&face, 12, 400), font(&gface, 16, 400), font(&face, 15, 600), font(&face, 34, 600));
     let (f_semi, f_head, f_gs, f_label) = (font(&face, 13, 600), font(&face, 18, 700), font(&gface, 11, 400), font(&face, 12, 600));
-    let (f_tile, f_val, f_sub) = (font(&face, 9, 500), font(&face, 11, 600), font(&face, 10, 400));
+    let (f_tile, f_val, f_sub) = (font(&face, 8, 400), font(&face, 11, 600), font(&face, 10, 400));
     let card = card();
     let of = SelectObject(dc, f_txt);
     let (w, h) = size(k);
@@ -1827,7 +1827,10 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 let col = if ac { GOOD } else if pct <= 15 { BAD } else { mix(pal().text, pal().bg, 0.16) };
                 SelectObject(dc, f_val);
                 let label = format!("{pct}%");
-                let (tw, _) = text_size(dc, f_val, &label);
+                let (mut tw, _) = text_size(dc, f_val, &label);
+                if tw <= 0 || tw > sc(38) {
+                    tw = sc(26); // a measurement that cannot be this label: fall back to its width, never left-hang
+                }
                 let (pw, ph) = (sc(86), sc(FOOT_H));
                 let (bw, bh, gap) = (sc(16), sc(9), sc(5));
                 let x0 = sc(QPAD) + (pw - bw - gap - tw) / 2;
