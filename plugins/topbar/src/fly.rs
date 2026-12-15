@@ -1825,11 +1825,12 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 let col = if ac { GOOD } else if pct <= 15 { BAD } else { mix(pal().text, pal().bg, 0.16) };
                 let (bw, bh) = (17, 10);
                 let (bx, by) = (QPAD + 9, pt + (FOOT_H - bh) / 2 - 1);
-                fill(dc, RECT { left: bx, top: by, right: bx + bw, bottom: by + bh }, col, sc(3));
-                fill(dc, RECT { left: bx + 1, top: by + 1, right: bx + bw - 1, bottom: by + bh - 1 }, card, sc(2));
+                // every box goes through `r`: logical px on the left, device px on the canvas, so they land where the pill is
+                fill(dc, r(bx, by, bx + bw, by + bh), col, sc(3));
+                fill(dc, r(bx + 1, by + 1, bx + bw - 1, by + bh - 1), card, sc(2));
                 let fw = (((bw - 2) * pct + 99) / 100).max(1);
-                fill(dc, RECT { left: bx + 1, top: by + 2, right: bx + 1 + fw, bottom: by + bh - 2 }, col, sc(1));
-                fill(dc, RECT { left: bx + bw + 1, top: by + 2, right: bx + bw + 2, bottom: by + bh - 2 }, col, sc(1));
+                fill(dc, r(bx + 1, by + 2, bx + 1 + fw, by + bh - 2), col, sc(1));
+                fill(dc, r(bx + bw + 1, by + 2, bx + bw + 2, by + bh - 2), col, sc(1));
                 SelectObject(dc, f_val);
                 text(dc, &format!("{pct}%"), r(QPAD + 32, pt, QPAD + 82, pb), mix(pal().text, pal().bg, 0.12), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             }
